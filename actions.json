@@ -198,5 +198,9 @@
   "controller_menu": {
     "label": "Controller menu",
     "menu": true
+  },
+  "listen": {
+    "label": "Record a chord",
+    "listen": true
   }
 }

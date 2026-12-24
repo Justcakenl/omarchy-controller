@@ -14,13 +14,21 @@ stored under "custom_actions" and menu entries under "menu".
 Pauses itself while a game / Steam Big Picture window is focused, and can be
 toggled by hand by holding Start + Select for one second.
 LT held = second layer of bindings, RT held = slow, precise cursor.
+
+Chords (config "chords"): LT + RT arms a buffer; presses of the chord
+controls (LT, RT, LB, RB) are swallowed into it and, after gap_ms of silence,
+resolved as a key such as "lb+lb" and run through "chords.map". Another
+control aborts the chord and is swallowed too. The chord engine lives in
+chords.py and is evdev-free.
 """
 import asyncio
 import copy
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -28,6 +36,8 @@ from pathlib import Path
 from evdev import InputDevice, UInput, ecodes as e, list_devices
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from chords import ChordEngine  # noqa: E402
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "controller-desktop" / "config.json"
 STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "controller-desktop" / "state.json"
 ACTIONS = json.loads((HERE / "actions.json").read_text())
@@ -66,6 +76,7 @@ paused = False
 pads = {}  # event path -> Pad
 skipped = set()  # event paths known not to be gamepads
 menu_proc = None  # running controller menu (omarchy-menu-select), if any
+captured = None  # last chord recorded while listening, shown in the panel
 MENU_KEYS = {"up": e.KEY_UP, "down": e.KEY_DOWN, "left": e.KEY_LEFT, "right": e.KEY_RIGHT,
              "a": e.KEY_ENTER, "b": e.KEY_ESC}
 
@@ -73,9 +84,10 @@ MENU_KEYS = {"up": e.KEY_UP, "down": e.KEY_DOWN, "left": e.KEY_LEFT, "right": e.
 # ---------------------------------------------------------------- config ----
 def merge(base, over):
     for k, v in over.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
+        # map/bindings keys are chosen by the user: never drop unknown ones
+        if isinstance(v, dict) and isinstance(base.get(k), dict) and k not in ("map", "bindings"):
             merge(base[k], v)
-        elif k in base or k == "bindings":
+        elif k in base or k in ("bindings", "map"):
             base[k] = v
     return base
 
@@ -99,7 +111,8 @@ def load_config():
     cfg = new
     enabled = bool(cfg.get("enabled", True))
     for pad in pads.values():
-        pad.release_all()
+        pad.chords.configure(cfg.get("chords"))
+        pad.reset_input()
     write_state()
 
 
@@ -109,6 +122,9 @@ def write_state():
         STATE.write_text(json.dumps({
             "enabled": enabled, "paused": paused,
             "pads": [p.dev.name for p in pads.values() if p],
+            "armed": any(p.chords.armed for p in pads.values() if p),
+            "listening": any(p.chords.listening for p in pads.values() if p),
+            "captured": captured,
         }))
     except OSError:
         pass
@@ -120,7 +136,13 @@ def binding(name, slot):
 
 # --------------------------------------------------------------- actions ----
 def notify(msg):
-    subprocess.Popen(["notify-send", "-t", "2000", "Controller", msg], stderr=subprocess.DEVNULL)
+    if shutil.which("omarchy-notification-send"):
+        cmd = ["omarchy-notification-send", "--app-name", "Controller", "-t", "2500",
+               "Controller", msg]
+    else:
+        cmd = ["notify-send", "-t", "2500", "Controller", msg]
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
 
 
 def run(command):
@@ -137,6 +159,8 @@ def resolve(action):
         return None
     if spec.get("menu"):
         return ("menu", None)
+    if spec.get("listen"):
+        return ("listen", None)
     if "mouse" in spec:
         return ("mouse", getattr(e, spec["mouse"]))
     if "keys" in spec:
@@ -162,6 +186,20 @@ def fire(action, down):
         run(arg)
     elif kind == "menu" and down:
         open_menu()
+    elif kind == "listen" and down:
+        toggle_listen()
+
+
+def toggle_listen():
+    """Record the next chord instead of firing it (shown in the panel)."""
+    listening = any(p.chords.listening for p in pads.values() if p)
+    for pad in pads.values():
+        pad.chords.listening = not listening
+    write_state()
+    if listening:
+        notify("Chord recording cancelled")
+    else:
+        notify("Recording a chord: arm with LT + RT, then type it")
 
 
 def menu_open():
@@ -203,6 +241,8 @@ class Pad:
     def __init__(self, dev):
         caps = dev.capabilities()
         self.dev = dev
+        self.chords = ChordEngine(cfg.get("chords"))
+        self.pressed = set()  # controls currently held down
         self.has_tl2 = e.BTN_TL2 in caps.get(e.EV_KEY, [])
         self.ranges = {code: (info.min, info.max) for code, info in caps.get(e.EV_ABS, [])}
         self.axes = {}
@@ -230,8 +270,50 @@ class Pad:
         self.pending.clear()
         self.consumed.clear()
 
+    def reset_input(self):
+        """Drop every held action and leave the armed chord state."""
+        self.release_all()
+        self.chords.reset_armed()
+        self.pressed.clear()
+        self.sys_held.clear()
+        self.combo_since = None
+        self.combo_done = False
+        self.layer = False
+        self.slow = False
+
+    # -- chords
+    def chord_events(self, events):
+        for ev in events:
+            kind = ev[0]
+            if kind == "arm":
+                self.release_all()
+                self.sys_held.clear()
+                self.combo_since = None
+                self.combo_done = False
+                self.layer = False
+                self.slow = False
+                self.chords.swallow(self.pressed)
+                write_state()
+            elif kind == "disarm":
+                write_state()
+            elif kind == "fire":
+                key, action = ev[1], ev[2]
+                if action and action != "none":
+                    tap(action)
+                else:
+                    notify("No action for " + ChordEngine.plain(key))
+            elif kind == "capture":
+                global captured
+                captured = ev[1]
+                write_state()
+                notify("Chord: " + ChordEngine.plain(ev[1]))
+
     # -- buttons
     def button(self, name, down):
+        if down:
+            self.pressed.add(name)
+        else:
+            self.pressed.discard(name)
         if menu_open():  # the menu owns the pad until it closes
             key = MENU_KEYS.get(name)
             if key and down:
@@ -239,6 +321,12 @@ class Pad:
                 kbd.write(e.EV_KEY, key, 0)
                 kbd.syn()
             return
+        if self.chords.armed or down or name in self.chords.swallow_up:
+            consumed, events = self.chords.handle(name, down, time.monotonic(),
+                                                  active=enabled and not paused)
+            self.chord_events(events)
+            if consumed:
+                return
         if name in DEFERRED:
             self.sys_button(name, down)
             return
@@ -279,6 +367,18 @@ class Pad:
             self.combo_done = False
 
     def trigger(self, left, down):
+        name = "lt" if left else "rt"
+        if down:
+            self.pressed.add(name)
+        else:
+            self.pressed.discard(name)
+        if menu_open():  # the menu owns the pad until it closes
+            return
+        consumed, events = self.chords.handle(name, down, time.monotonic(),
+                                              active=enabled and not paused)
+        self.chord_events(events)
+        if consumed:
+            return
         if left:
             if self.layer != down:
                 self.release_all()
@@ -306,11 +406,12 @@ class Pad:
         return x * scale, y * scale
 
     def tick(self, now):
+        self.chord_events(self.chords.tick(now))
         for name, t0 in list(self.pending.items()):
             if name not in self.consumed and now - t0 >= cfg.get("hold_ms", 600) / 1000:
                 self.consumed.add(name)
                 tap(binding(name, "hold"))
-        if not enabled or paused:
+        if not enabled or paused or self.chords.armed:
             return
         sticks = cfg.get("sticks", {})
         move = [0.0, 0.0]
@@ -365,7 +466,7 @@ class Pad:
         except OSError:
             pass  # controller went away
         finally:
-            self.release_all()
+            self.reset_input()
 
 
 def real_pad(path):
@@ -421,7 +522,7 @@ async def ticker():
             if pad.combo_since is not None and not pad.combo_done and now - pad.combo_since >= 1.0:
                 pad.combo_done = True
                 enabled = not enabled
-                pad.release_all()
+                pad.reset_input()
                 write_state()
                 notify("Controller desktop mode " + ("ON" if enabled else "OFF"))
             pad.tick(now)
@@ -444,7 +545,7 @@ async def focus_watcher():
         if now_paused != paused:
             paused = now_paused
             for pad in pads.values():
-                pad.release_all()
+                pad.reset_input()
             write_state()
         await asyncio.sleep(0.5)
 
