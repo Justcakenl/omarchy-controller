@@ -19,6 +19,7 @@ Panel {
     (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/controller-desktop/config.json"
   readonly property string statePath:
     (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/controller-desktop/state.json"
+  readonly property string requestPath: root.cfgPath.replace(/\/[^/]*$/, "/request.json")
   readonly property string folder: Qt.resolvedUrl(".").toString().replace("file://", "").replace(/\/$/, "")
 
   property var defaults: ({ bindings: {}, sticks: {} })
@@ -242,6 +243,10 @@ Panel {
     save(next)
   }
 
+  function startListen() {
+    listenFile.setText(JSON.stringify({ listen: true, nonce: Date.now() }) + "\n")
+  }
+
   function setService(on) {
     systemctl.command = on
       ? ["systemctl", "--user", "enable", "--now", "controller-desktop"]
@@ -263,6 +268,7 @@ Panel {
 
   FileView { id: actionsFile; path: root.folder + "/actions.json"; blockLoading: true }
   FileView { id: defaultsFile; path: root.folder + "/defaults.json"; blockLoading: true }
+  FileView { id: listenFile; path: root.requestPath; printErrors: false }
 
   FileView {
     id: cfgFile
@@ -487,7 +493,13 @@ Panel {
 
 
             PanelSeparator {}
-            PanelSectionHeader { text: "CHORDS (arm with LT + RT, then type a combination)" }
+            PanelSectionHeader { text: "CHORDS (press LT + RT, then type a combination)" }
+
+            Button {
+              text: root.daemon.listening ? "Listening…" : "Listen"
+              onClicked: root.startListen()
+              tooltipText: "Arm with LT + RT and type a combination; it will be captured here"
+            }
 
             Row {
               spacing: Style.space(6)
@@ -495,7 +507,7 @@ Panel {
                 width: Style.space(110)
                 height: Style.spacing.controlHeight
                 verticalAlignment: Text.AlignVCenter
-                text: "Gap: " + ((root.cfg.chords && root.cfg.chords.gap_ms) || 300) + " ms"
+                text: "Gap: " + ((root.cfg.chords && root.cfg.chords.gap_ms) || 600) + " ms"
                 textFormat: Text.PlainText
                 color: Commons.Color.popups.text
                 font.family: Style.font.family
@@ -505,8 +517,8 @@ Panel {
                 bar: root.bar
                 width: Style.space(280)
                 height: Style.spacing.controlHeight
-                minimum: 100; maximum: 800; step: 25; integer: true
-                value: (root.cfg.chords && root.cfg.chords.gap_ms) || 300
+                minimum: 100; maximum: 1500; step: 50; integer: true
+                value: (root.cfg.chords && root.cfg.chords.gap_ms) || 600
                 onReleased: function(v) { root.setChordValue("gap_ms", Math.round(v)) }
               }
             }
@@ -517,7 +529,7 @@ Panel {
                 width: Style.space(110)
                 height: Style.spacing.controlHeight
                 verticalAlignment: Text.AlignVCenter
-                text: "Arm window: " + ((root.cfg.chords && root.cfg.chords.arm_ms) || 150) + " ms"
+                text: "Arm window: " + ((root.cfg.chords && root.cfg.chords.arm_ms) || 100) + " ms"
                 textFormat: Text.PlainText
                 color: Commons.Color.popups.text
                 font.family: Style.font.family
@@ -527,9 +539,31 @@ Panel {
                 bar: root.bar
                 width: Style.space(280)
                 height: Style.spacing.controlHeight
-                minimum: 50; maximum: 500; step: 25; integer: true
-                value: (root.cfg.chords && root.cfg.chords.arm_ms) || 150
+                minimum: 50; maximum: 1000; step: 50; integer: true
+                value: (root.cfg.chords && root.cfg.chords.arm_ms) || 100
                 onReleased: function(v) { root.setChordValue("arm_ms", Math.round(v)) }
+              }
+            }
+
+            Row {
+              spacing: Style.space(6)
+              Text {
+                width: Style.space(110)
+                height: Style.spacing.controlHeight
+                verticalAlignment: Text.AlignVCenter
+                text: "Timeout: " + ((root.cfg.chords && root.cfg.chords.timeout_ms) || 5000) + " ms"
+                textFormat: Text.PlainText
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              PanelSlider {
+                bar: root.bar
+                width: Style.space(280)
+                height: Style.spacing.controlHeight
+                minimum: 1000; maximum: 10000; step: 500; integer: true
+                value: (root.cfg.chords && root.cfg.chords.timeout_ms) || 5000
+                onReleased: function(v) { root.setChordValue("timeout_ms", Math.round(v)) }
               }
             }
 
@@ -606,7 +640,7 @@ Panel {
               width: parent.width
               wrapMode: Text.WordWrap
               textFormat: Text.PlainText
-              text: "No chords yet. Bind \"Record a chord\" to any control, arm with LT + RT and type a combination (for example LB, LB or LB + RB); then pick its action here."
+              text: "No chords yet. Press Listen, arm with LT + RT and type a combination with any control (D-pad, LB/RB, LT/RT, A/B/X/Y) — for example LB, LB or LB + RB. Then pick its action and press Add."
               color: Qt.darker(Commons.Color.popups.text, 1.4)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -630,7 +664,7 @@ Panel {
         width: parent.width
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
-        text: "Hold LT for the second layer, RT for a slow cursor. Hold Start + Select for a second to switch the controller off or on. A \"Hold\" action fires after holding a button; tapping it does the Tap action. Press LT + RT to arm a chord: LT, RT, LB and RB are swallowed into a combination and the gap waits for another press; any other control aborts it."
+        text: "Hold LT for the second layer, RT for a slow cursor. Hold Start + Select for a second to switch the controller off or on. A \"Hold\" action fires after holding a button; tapping it does the Tap action. Press LT + RT once to arm a chord: any D-pad, shoulder, trigger or A/B/X/Y press is swallowed into the combination and the gap resolves it; Start/Select/Guide/L3/R3 abort it."
         color: Qt.darker(Commons.Color.popups.text, 1.4)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
