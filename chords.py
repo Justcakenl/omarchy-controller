@@ -8,20 +8,28 @@ simultaneity do not matter: ``lb+rb``, ``rb+lb`` and pressing both at once are
 the same key, and a repeated control (``lb+lb``) is just two taps within the
 gap.
 
-Pressing any other control while armed aborts the chord and is swallowed; the
-trigger must be pressed again. The engine never touches uinput or reads
-devices: feed it press/release events and call :meth:`tick`.
+The armed state outlives the trigger release: you press LT + RT once and then
+type the combination with both triggers released. It ends only when the gap
+elapses, the timeout runs out, or a non-element control aborts it.
+
+Pressing a control that is not an element while armed aborts the chord and is
+swallowed; the trigger must be pressed again. The engine never touches uinput
+or reads devices: feed it press/release events and call :meth:`tick`.
 
 Events are returned as tuples so the caller decides what to do:
 
     ("arm",)                 the chord state just armed
+    ("type", key)            an element press extended the partial key
     ("disarm",)              left the armed state without firing
     ("fire", key, action)    a chord resolved; ``action`` is None when unmapped
     ("capture", key)         listening: record the key instead of firing it
 """
 
 DEFAULT_ARM = "lt+rt"
-DEFAULT_ELEMENTS = ("lt", "rt", "lb", "rb")
+# Every discrete control is a chord element: D-pad, shoulders, triggers, face
+# buttons. Start/Select/Guide/L3/R3 are left out on purpose so they can abort.
+DEFAULT_ELEMENTS = ("up", "down", "left", "right", "lb", "rb", "lt", "rt",
+                    "a", "b", "x", "y")
 
 
 class ChordEngine:
@@ -32,9 +40,9 @@ class ChordEngine:
     # ------------------------------------------------------------ config ----
     def configure(self, conf):
         conf = conf if isinstance(conf, dict) else {}
-        self.gap = max(0.0, _float(conf.get("gap_ms"), 300) / 1000.0)
-        self.arm_window = max(0.0, _float(conf.get("arm_ms"), 150) / 1000.0)
-        self.timeout = max(0.0, _float(conf.get("timeout_ms"), 4000) / 1000.0)
+        self.gap = max(0.0, _float(conf.get("gap_ms"), 600) / 1000.0)
+        self.arm_window = max(0.0, _float(conf.get("arm_ms"), 100) / 1000.0)
+        self.timeout = max(0.0, _float(conf.get("timeout_ms"), 5000) / 1000.0)
         arm = conf.get("arm", DEFAULT_ARM)
         names = [n for n in str(arm).split("+") if n] if arm else []
         # The trigger needs two distinct controls, otherwise it could never arm.
@@ -94,6 +102,15 @@ class ChordEngine:
         """True when ``key`` is the arm trigger itself and cannot be mapped."""
         return bool(self.arm_names) and sorted(str(key).split("+")) == sorted(self.arm_names)
 
+    def _partial(self):
+        return self.canonical(k for k, n in self.buffer.items() for _ in range(n))
+
+    def describe(self):
+        """Human form of the chord typed so far, or '' when nothing yet."""
+        if not self.armed or not self.buffer:
+            return ""
+        return self.plain(self._partial())
+
     # ------------------------------------------------------------ events ----
     def handle(self, name, down, now, active=True):
         """Feed one press/release. Returns ``(consumed, events)``.
@@ -116,19 +133,14 @@ class ChordEngine:
                     self.buffer[name] = self.buffer.get(name, 0) + 1
                     self.held.add(name)
                     self.last_down = now
-                else:
-                    # any other control ends the chord and is swallowed whole
-                    self._finish()
-                    return True, [("disarm",)]
-                return True, []
-            # releases are swallowed while armed
-            self.down_swallowed.discard(name)
-            self.swallow_up.discard(name)
-            if name in self.held:
-                self.held.discard(name)
-            if not self.buffer and not self.down_swallowed:
+                    return True, [("type", self._partial())]
+                # any other control ends the chord and is swallowed whole
                 self._finish()
                 return True, [("disarm",)]
+            # releases are swallowed while armed; the armed state outlives them
+            self.down_swallowed.discard(name)
+            self.swallow_up.discard(name)
+            self.held.discard(name)
             return True, []
 
         if down:
@@ -161,7 +173,7 @@ class ChordEngine:
             self._finish()
             return [("disarm",)]
         if self.buffer and not self.held and now - self.last_down >= self.gap:
-            key = self.canonical(k for k, n in self.buffer.items() for _ in range(n))
+            key = self._partial()
             if self.reserved(key):  # the arm trigger itself is never a chord
                 self._finish()
                 return [("disarm",)]
