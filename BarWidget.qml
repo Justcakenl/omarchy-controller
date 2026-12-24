@@ -27,6 +27,7 @@ Panel {
   property var daemon: ({ enabled: true, paused: false, pads: [] })
   property bool serviceOn: false
   property bool showMore: false
+  property string captureAction: "none"
 
   // Installed apps for the "pick an app" dropdown (launched with gtk-launch).
   readonly property var appOptions: {
@@ -66,7 +67,8 @@ Panel {
   readonly property string statusText: !serviceOn ? "Controller control is off"
     : (daemon.pads && daemon.pads.length > 0
         ? (daemon.paused ? "Paused: a game is in front"
-           : (daemon.enabled ? daemon.pads[0] + " connected" : "Switched off (Start + Select)"))
+           : (daemon.armed ? "Armed: type a chord"
+              : (daemon.enabled ? daemon.pads[0] + " connected" : "Switched off (Start + Select)")))
         : "No controller connected")
 
   readonly property real colWidth: Style.space(150)
@@ -153,6 +155,12 @@ Panel {
             out[k][n] = over[k][n]
           }
         }
+      } else if (k === "chords" && over[k] && typeof over[k] === "object") {
+        out.chords = out.chords || {}
+        for (var c in over[k]) {
+          if (c === "map" && over[k].map && typeof over[k].map === "object") out.chords.map = over[k].map
+          else out.chords[c] = over[k][c]
+        }
       } else if (k in out) {
         out[k] = over[k]
       }
@@ -204,6 +212,34 @@ Panel {
   function bindingOf(name, slot) {
     var b = cfg.bindings && cfg.bindings[name]
     return (b && b[slot]) || "none"
+  }
+
+  function chordMap() {
+    return (cfg.chords && cfg.chords.map) || {}
+  }
+
+  function chordKeys() {
+    return Object.keys(chordMap())
+  }
+
+  function chordLabel(key) {
+    return String(key).split("+").map(function(p) { return p.toUpperCase() }).join(" + ")
+  }
+
+  function setChord(key, action) {
+    var next = JSON.parse(JSON.stringify(cfg))
+    next.chords = next.chords || {}
+    next.chords.map = next.chords.map || {}
+    if (!action || action === "none") delete next.chords.map[key]
+    else next.chords.map[key] = action
+    save(next)
+  }
+
+  function setChordValue(key, value) {
+    var next = JSON.parse(JSON.stringify(cfg))
+    next.chords = next.chords || {}
+    next.chords[key] = value
+    save(next)
   }
 
   function setService(on) {
@@ -451,6 +487,132 @@ Panel {
 
 
             PanelSeparator {}
+            PanelSectionHeader { text: "CHORDS (arm with LT + RT, then type a combination)" }
+
+            Row {
+              spacing: Style.space(6)
+              Text {
+                width: Style.space(110)
+                height: Style.spacing.controlHeight
+                verticalAlignment: Text.AlignVCenter
+                text: "Gap: " + ((root.cfg.chords && root.cfg.chords.gap_ms) || 300) + " ms"
+                textFormat: Text.PlainText
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              PanelSlider {
+                bar: root.bar
+                width: Style.space(280)
+                height: Style.spacing.controlHeight
+                minimum: 100; maximum: 800; step: 25; integer: true
+                value: (root.cfg.chords && root.cfg.chords.gap_ms) || 300
+                onReleased: function(v) { root.setChordValue("gap_ms", Math.round(v)) }
+              }
+            }
+
+            Row {
+              spacing: Style.space(6)
+              Text {
+                width: Style.space(110)
+                height: Style.spacing.controlHeight
+                verticalAlignment: Text.AlignVCenter
+                text: "Arm window: " + ((root.cfg.chords && root.cfg.chords.arm_ms) || 150) + " ms"
+                textFormat: Text.PlainText
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              PanelSlider {
+                bar: root.bar
+                width: Style.space(280)
+                height: Style.spacing.controlHeight
+                minimum: 50; maximum: 500; step: 25; integer: true
+                value: (root.cfg.chords && root.cfg.chords.arm_ms) || 150
+                onReleased: function(v) { root.setChordValue("arm_ms", Math.round(v)) }
+              }
+            }
+
+            Row {
+              visible: !!root.daemon.captured
+              spacing: Style.space(6)
+              Text {
+                width: Style.space(110)
+                height: Style.spacing.controlHeight
+                verticalAlignment: Text.AlignVCenter
+                text: "Captured"
+                textFormat: Text.PlainText
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+              Text {
+                width: Style.space(120)
+                height: Style.spacing.controlHeight
+                verticalAlignment: Text.AlignVCenter
+                text: root.chordLabel(root.daemon.captured || "")
+                textFormat: Text.PlainText
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              Dropdown {
+                width: root.colWidth
+                showLabel: false
+                options: root.allActions
+                value: root.captureAction
+                onChanged: function(v) { root.captureAction = v }
+              }
+              Button {
+                text: "Add"
+                onClicked: {
+                  if (root.daemon.captured) root.setChord(root.daemon.captured, root.captureAction)
+                  root.captureAction = "none"
+                }
+              }
+            }
+
+            Repeater {
+              model: root.chordKeys()
+              Row {
+                id: chordRow
+                required property string modelData
+                spacing: Style.space(6)
+                Text {
+                  width: Style.space(120)
+                  height: Style.spacing.controlHeight
+                  verticalAlignment: Text.AlignVCenter
+                  text: root.chordLabel(chordRow.modelData)
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+                Dropdown {
+                  width: root.colWidth
+                  showLabel: false
+                  options: root.allActions
+                  value: root.chordMap()[chordRow.modelData] || "none"
+                  onChanged: function(v) { root.setChord(chordRow.modelData, v) }
+                }
+                Button { text: "Remove"; onClicked: root.setChord(chordRow.modelData, "none") }
+              }
+            }
+
+            Text {
+              visible: root.chordKeys().length === 0
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: "No chords yet. Bind \"Record a chord\" to any control, arm with LT + RT and type a combination (for example LB, LB or LB + RB); then pick its action here."
+              color: Qt.darker(Commons.Color.popups.text, 1.4)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+
+            PanelSeparator {}
             PanelSectionHeader { text: "XBOX LOGO MENU (what opens when you press the logo)" }
             EntryEditor { listKey: "menu"; width: parent.width }
 
@@ -468,7 +630,7 @@ Panel {
         width: parent.width
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
-        text: "Hold LT for the second layer, RT for a slow cursor. Hold Start + Select for a second to switch the controller off or on. A \"Hold\" action fires after holding a button; tapping it does the Tap action."
+        text: "Hold LT for the second layer, RT for a slow cursor. Hold Start + Select for a second to switch the controller off or on. A \"Hold\" action fires after holding a button; tapping it does the Tap action. Press LT + RT to arm a chord: LT, RT, LB and RB are swallowed into a combination and the gap waits for another press; any other control aborts it."
         color: Qt.darker(Commons.Color.popups.text, 1.4)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
