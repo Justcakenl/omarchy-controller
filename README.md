@@ -9,10 +9,11 @@ type with an on-screen keyboard, and remap every button from a compact bar panel
 ## Features
 
 - **Sticks as mouse and scroll** (swap or turn off), with an adjustable dead zone and speed
-- **Chords**: press LT + RT together to arm, then combine LT, RT, LB and RB
-  (repeats allowed, order does not matter) and the mapped action runs after a
-  short gap. Any other control aborts the chord. *Record a chord* is an action
-  you can bind to any control to capture a combination into the panel
+- **Chords**: press LT + RT once to arm (release them right away), then type a
+  combination with any control — D-pad, LB/RB, LT/RT or A/B/X/Y — with repeats
+  allowed and order ignored. After a short gap the mapped action runs. A Listen
+  button in the panel captures a combination so you can pick its action.
+  Start/Select/Guide/L3/R3 abort the chord
 - **Every button remappable**, three slots each: *Tap*, *Hold* and *With LT held* (second layer)
 - **Xbox logo menu**: a popup with your favorite things (Browser, Steam, YouTube by default).
   D-pad moves, A picks, B closes. Add or remove entries yourself
@@ -60,7 +61,7 @@ Click the gamepad icon in the bar for settings, right-click it for the on-screen
 | Xbox logo | Controller menu |
 | LT held | Second layer |
 | RT held | Slow cursor |
-| LT + RT | Arm a chord (then LT / RT / LB / RB, gap resolves it) |
+| LT + RT | Arm a chord (release, then type any D-pad / shoulder / trigger / A-B-X-Y; Start/Select/Guide/L3/R3 abort) |
 
 ## Configure
 
@@ -72,13 +73,13 @@ second. You can edit it by hand:
   "bindings": { "x": { "tap": "cmd:omarchy-lock-screen" } },
   "chords": {
     "arm": "lt+rt",
-    "elements": ["lt", "rt", "lb", "rb"],
-    "gap_ms": 300,
-    "arm_ms": 150,
-    "timeout_ms": 4000,
+    "elements": ["up", "down", "left", "right", "lb", "rb", "lt", "rt", "a", "b", "x", "y"],
+    "gap_ms": 600,
+    "arm_ms": 100,
+    "timeout_ms": 5000,
     "map": {
       "lb+lb": "cmd:gtk-launch spotify",
-      "lt+lb+rb": "cmd:omarchy-lock-screen"
+      "a+b+x": "cmd:omarchy-lock-screen"
     }
   },
   "custom_actions": [{ "label": "Spotify", "cmd": "gtk-launch spotify" }],
@@ -91,10 +92,10 @@ second. You can edit it by hand:
 
 Chord keys are the controls sorted and joined with `+`: `lb+rb` and `rb+lb` are
 `lb+rb`, and pressing both together is the same as tapping them within the gap.
-`arm` is reserved and cannot be mapped. To bind a new combination from the
-sofa, bind the *Record a chord* action to a control, trigger it, arm with
-LT + RT and type the combination; it appears as *Captured* in the panel together
-with an action picker.
+`arm` is reserved and cannot be mapped. To bind a new combination: press
+**Listen** in the panel, arm with LT + RT, type the combination, then pick its
+action and press **Add**. (You can also bind the *Record a chord* action to a
+control and trigger it from the gamepad instead of the Listen button.)
 
 Missing keys fall back to `defaults.json`. Any entry of `actions.json` or
 `"cmd:<shell command>"` is a valid binding.
