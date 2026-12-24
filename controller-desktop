@@ -40,6 +40,7 @@ sys.path.insert(0, str(HERE))
 from chords import ChordEngine  # noqa: E402
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "controller-desktop" / "config.json"
 STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "controller-desktop" / "state.json"
+REQUEST = CONFIG.parent / "request.json"  # panel -> daemon: {"listen": true, "nonce": n}
 ACTIONS = json.loads((HERE / "actions.json").read_text())
 DEFAULTS = json.loads((HERE / "defaults.json").read_text())
 
@@ -77,6 +78,8 @@ pads = {}  # event path -> Pad
 skipped = set()  # event paths known not to be gamepads
 menu_proc = None  # running controller menu (omarchy-menu-select), if any
 captured = None  # last chord recorded while listening, shown in the panel
+listen_nonce = None  # last request.json nonce we already acted on
+CHORD_NOTIFY_ID = 7001  # stable id so the chord toast updates in place
 MENU_KEYS = {"up": e.KEY_UP, "down": e.KEY_DOWN, "left": e.KEY_LEFT, "right": e.KEY_RIGHT,
              "a": e.KEY_ENTER, "b": e.KEY_ESC}
 
@@ -135,12 +138,17 @@ def binding(name, slot):
 
 
 # --------------------------------------------------------------- actions ----
-def notify(msg):
+def notify(msg, replace=None, timeout=2500):
     if shutil.which("omarchy-notification-send"):
-        cmd = ["omarchy-notification-send", "--app-name", "Controller", "-t", "2500",
-               "Controller", msg]
+        cmd = ["omarchy-notification-send", "--app-name", "Controller", "-t", str(timeout)]
+        if replace is not None:
+            cmd += ["-r", str(replace)]
+        cmd += ["Controller", msg]
     else:
-        cmd = ["notify-send", "-t", "2500", "Controller", msg]
+        cmd = ["notify-send", "-t", str(timeout)]
+        if replace is not None:
+            cmd += ["-r", str(replace)]
+        cmd += ["Controller", msg]
     subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
 
@@ -192,14 +200,34 @@ def fire(action, down):
 
 def toggle_listen():
     """Record the next chord instead of firing it (shown in the panel)."""
+    global captured
     listening = any(p.chords.listening for p in pads.values() if p)
     for pad in pads.values():
         pad.chords.listening = not listening
+    if not listening:
+        captured = None
     write_state()
     if listening:
         notify("Chord recording cancelled")
     else:
-        notify("Recording a chord: arm with LT + RT, then type it")
+        notify("Listening: arm with LT + RT, then type the chord")
+
+
+def poll_request():
+    """Act on a listen request written by the panel (request.json)."""
+    global captured, listen_nonce
+    try:
+        data = json.loads(REQUEST.read_text())
+    except (OSError, ValueError):
+        return
+    nonce = data.get("nonce")
+    if data.get("listen") and nonce is not None and nonce != listen_nonce:
+        listen_nonce = nonce
+        captured = None
+        for pad in pads.values():
+            pad.chords.listening = True
+        write_state()
+        notify("Listening: arm with LT + RT, then type the chord")
 
 
 def menu_open():
@@ -246,6 +274,7 @@ class Pad:
         self.has_tl2 = e.BTN_TL2 in caps.get(e.EV_KEY, [])
         self.ranges = {code: (info.min, info.max) for code, info in caps.get(e.EV_ABS, [])}
         self.axes = {}
+        self.trig = {}  # ABS_Z/ABS_RZ -> bool, for trigger hysteresis
         self.held = {}  # button name -> action currently pressed
         self.pending = {}  # button name -> press time, waiting for tap/hold decision
         self.consumed = set()  # buttons whose hold action already fired
@@ -294,12 +323,17 @@ class Pad:
                 self.slow = False
                 self.chords.swallow(self.pressed)
                 write_state()
+                notify("Armed: type the chord", replace=CHORD_NOTIFY_ID, timeout=1200)
+            elif kind == "type":
+                # update the same toast in place as the chord grows
+                notify("Chord: " + ChordEngine.plain(ev[1]), replace=CHORD_NOTIFY_ID, timeout=1200)
             elif kind == "disarm":
                 write_state()
             elif kind == "fire":
                 key, action = ev[1], ev[2]
                 if action and action != "none":
                     tap(action)
+                    notify("Chord: " + ChordEngine.plain(key), replace=CHORD_NOTIFY_ID, timeout=1500)
                 else:
                     notify("No action for " + ChordEngine.plain(key))
             elif kind == "capture":
@@ -391,7 +425,17 @@ class Pad:
             for sign in (-1, 1):
                 self.button(DPAD[(code, sign)], value == sign)
         elif code in (e.ABS_Z, e.ABS_RZ) and not self.has_tl2:
-            self.trigger(code == e.ABS_Z, self.norm(code, value) > 0.5)
+            # hysteresis so a trigger resting near 0.5 cannot spam the buffer
+            v = self.norm(code, value)
+            pressed = self.trig.get(code, False)
+            if pressed and v < 0.4:
+                pressed = False
+            elif not pressed and v > 0.6:
+                pressed = True
+            else:
+                return
+            self.trig[code] = pressed
+            self.trigger(code == e.ABS_Z, pressed)
         elif code in (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY):
             self.axes[code] = self.norm(code, value)
 
@@ -513,11 +557,15 @@ async def scan():
 async def ticker():
     global enabled
     last_cfg_check = 0.0
+    last_req_check = 0.0
     while True:
         now = time.monotonic()
         if now - last_cfg_check > 1:
             last_cfg_check = now
             load_config()
+        if now - last_req_check > 0.4:
+            last_req_check = now
+            poll_request()
         for pad in list(pads.values()):
             if pad.combo_since is not None and not pad.combo_done and now - pad.combo_since >= 1.0:
                 pad.combo_done = True
